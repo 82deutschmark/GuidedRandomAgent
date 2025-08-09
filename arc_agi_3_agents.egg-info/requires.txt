@@ -1,0 +1,10 @@
+dotenv>=0.9.9
+openai==1.72.0
+pillow>=11.2.1
+pydantic>=2.11.7
+requests>=2.32.4
+smolagents>=1.20.0
+google-generativeai
+
+[agentops]
+agentops>=0.4.18

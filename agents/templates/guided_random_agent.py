@@ -1,0 +1,314 @@
+# guided_random_agent.py
+# A continuously-learning agent with advanced object tracking. (Corrected Version 4)
+
+import collections
+import logging
+import random
+from typing import Any, Dict, List, Optional, Tuple, FrozenSet
+import time
+
+from ..agent import Agent
+from ..structs import FrameData, GameAction, GameState
+
+
+NBR4 = ((1,0), (-1,0), (0,1), (0,-1))
+
+def flood(start, valid, W, H):
+    """Iterative flood-fill generator to find a connected region of pixels."""
+    q = collections.deque([start])
+    seen = {start}
+    while q:
+        x, y = q.popleft()
+        yield (x, y)
+        for dx, dy in NBR4:
+            nx, ny = x + dx, y + dy
+            if (0 <= nx < W and 0 <= ny < H and
+                (nx, ny) not in seen and valid(nx, ny)):
+                seen.add((nx, ny))
+                q.append((nx, ny))
+
+def _decompose_into_rects(region):
+    """Greedily decomposes a complex shape into a list of rectangles."""
+    uncovered_pixels = set(region)
+    rects = []
+    while uncovered_pixels:
+        start_y, start_x = min((p[1], p[0]) for p in uncovered_pixels)
+        width = 1
+        while (start_x + width, start_y) in uncovered_pixels:
+            width += 1
+        height = 1
+        while True:
+            can_extend_down = True
+            for i in range(width):
+                if (start_x + i, start_y + height) not in uncovered_pixels:
+                    can_extend_down = False
+                    break
+            if can_extend_down:
+                height += 1
+            else:
+                break
+        rects.append(((start_x, start_y), (width, height)))
+        for y_offset in range(height):
+            for x_offset in range(width):
+                uncovered_pixels.remove((start_x + x_offset, start_y + y_offset))
+    rects.sort(key=lambda r: (r[0][1], r[0][0]))
+    return rects
+
+def get_structured_objects(pixel_grid: List[List[int]]) -> List[Dict[str, Any]]:
+    """
+    Analyzes a pixel grid and returns a raw list of structured object data.
+    """
+    H = len(pixel_grid)
+    W = len(pixel_grid[0]) if H else 0
+    if not (H and W): return []
+
+    objects = []
+    visited = [[False for _ in range(W)] for _ in range(H)]
+    
+    for y0 in range(H):
+        for x0 in range(W):
+            if visited[y0][x0]: continue
+            color_id = pixel_grid[y0][x0]
+            region = set(flood((x0, y0), lambda x, y: pixel_grid[y][x] == color_id, W, H))
+            for x, y in region:
+                visited[y][x] = True
+            objects.append({"id": color_id, "region": region})
+
+    for obj in objects:
+        region = obj["region"]
+        xs, ys = zip(*region)
+        min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)
+        obj["bounds"] = ((min_x, min_y), (max_x, max_y))
+        w, h = max_x - min_x + 1, max_y - min_y + 1
+        obj["size"] = (w, h)
+        pixel_count = len(region)
+        obj["pixel_count"] = pixel_count
+        if pixel_count == 1:
+            obj["type"] = "Pixel"
+            obj["decomposed_rects"] = []
+        elif pixel_count == w * h:
+            obj["type"] = "Square" if w == h else "Line" if w == 1 or h == 1 else "Rect"
+            obj["decomposed_rects"] = []
+        else:
+            obj["type"] = "Complex"
+            obj["decomposed_rects"] = _decompose_into_rects(obj["region"])
+
+    objects.sort(key=lambda p: (p["bounds"][0][1], p["bounds"][0][0]))
+    return objects
+
+logger = logging.getLogger(__name__)
+
+# Define a type for the unique key of an action, including its arguments
+ActionKey = Tuple[str, ...]
+# Define a type for an object's unique pixel footprint
+ObjectKey = FrozenSet[Tuple[int, int]]
+
+
+class GuidedRandom(Agent):
+    """
+    A continuously learning agent that adjusts its action probabilities
+    and tracks the effectiveness of individual clickable objects, with a
+    special heuristic to boost objects that change spontaneously.
+    """
+    MAX_ACTIONS = 40000
+
+    # --- Heuristic Tuning for Action Types ---
+    ACTION_TYPES_CHANGE_MIN = 0.1
+    ACTION_TYPES_CHANGE_MAX = 5.0
+    EFFECTIVE_ACTION_BONUS = 0.5
+    INEFFECTIVE_ACTION_PENALTY = -0.1
+
+    # --- Heuristic Tuning for Clickable Objects ---
+    CLICK_WEIGHT_MIN = 0.1
+    CLICK_WEIGHT_MAX = 5.0
+    CLICK_EFFECTIVE_BONUS = 0.5
+    CLICK_INEFFECTIVE_PENALTY = -0.1
+    SPONTANEOUS_CHANGE_BUFF = 20.0  # NEW: The single-turn boost value
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+        # --- Action Type Chances (Weights) ---
+        self.arrow_keys_chance = 1.0
+        self.spacebar_chance = 1.0
+        self.click_chance = 1.0
+
+        # --- Learning & State Tracking ---
+        self.ineffective_actions_by_grid: Dict[str, List[ActionKey]] = collections.defaultdict(list)
+        self._last_action_key: Optional[ActionKey] = None
+        self._last_action_type: Optional[str] = None
+        self._last_grid_key: str = ""
+
+        # --- Clickable Object Tracking ---
+        self.active_clickable_objects: Dict[ObjectKey, Dict[str, Any]] = {}
+        self._last_clicked_object_key: Optional[ObjectKey] = None
+
+    def is_done(self, frames: List[FrameData], latest_frame: FrameData) -> bool:
+        return latest_frame.state is GameState.WIN
+
+    def choose_action(self, frames: List[FrameData], latest_frame: FrameData) -> GameAction:
+        time.sleep(0.1)
+        if latest_frame.state in (GameState.NOT_PLAYED, GameState.GAME_OVER):
+            return GameAction.RESET
+
+        if self.action_counter > 0 and not latest_frame.full_reset:
+            prev_grid = self._get_grid(frames[-2])
+            current_grid = self._get_grid(latest_frame)
+            grid_changed = (self._grid_to_key(prev_grid) != self._grid_to_key(current_grid))
+            self._learn_from_last_action(grid_changed)
+
+        return self._choose_and_prepare_action(latest_frame)
+
+    def _learn_from_last_action(self, grid_changed: bool) -> None:
+        """Updates heuristics for both action types and specific clicked objects."""
+        if not self._last_action_type: return
+
+        change = self.EFFECTIVE_ACTION_BONUS if grid_changed else self.INEFFECTIVE_ACTION_PENALTY
+        self._update_action_chance(self._last_action_type, change)
+
+        if self._last_action_type == "click" and self._last_clicked_object_key:
+            if self._last_clicked_object_key in self.active_clickable_objects:
+                obj_data = self.active_clickable_objects[self._last_clicked_object_key]
+                obj_change = self.CLICK_EFFECTIVE_BONUS if grid_changed else self.CLICK_INEFFECTIVE_PENALTY
+                obj_data["weight"] = max(self.CLICK_WEIGHT_MIN, min(self.CLICK_WEIGHT_MAX, obj_data["weight"] + obj_change))
+
+        if not grid_changed and self._last_action_key:
+            self.ineffective_actions_by_grid[self._last_grid_key].append(self._last_action_key)
+
+    def _choose_and_prepare_action(self, latest_frame: FrameData) -> GameAction:
+        current_grid = self._get_grid(latest_frame)
+        current_grid_key = self._grid_to_key(current_grid)
+        
+        # Update object tracking *before* choosing an action to apply buffs.
+        self._update_and_track_objects(current_grid)
+        
+        # Reset last clicked object before choosing a new one
+        self._last_clicked_object_key = None
+
+        for _ in range(20):
+            action_type = random.choices(
+                population=["arrow", "space", "click"],
+                weights=[self.arrow_keys_chance, self.spacebar_chance, self.click_chance],
+                k=1
+            )[0]
+
+            action: Optional[GameAction] = None
+            action_data: Dict[str, Any] = {"game_id": self.game_id}
+
+            if action_type == "arrow":
+                action = random.choice([GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4])
+            elif action_type == "space":
+                action = GameAction.ACTION5
+            elif action_type == "click":
+                click_result = self._pick_weighted_click_action()
+                if click_result:
+                    action, action_data = click_result
+            
+            if action is None: continue
+
+            action.set_data(action_data)
+            action_key = self._get_action_key(action)
+
+            if action_key in self.ineffective_actions_by_grid[current_grid_key]:
+                logger.info(f"Avoiding known ineffective action: {action_key}")
+                continue
+
+            self._last_action_key = action_key
+            self._last_action_type = action_type
+            self._last_grid_key = current_grid_key
+            # action.reasoning = f"Type: {action_type}, Chance: {getattr(self, f'{action_type}_keys_chance', self.click_chance):.2f}"
+            return action
+        
+        logger.warning("Could not find an effective action after 20 tries. Picking a random one.")
+        fallback_action = random.choice([a for a in GameAction if a is not GameAction.RESET])
+        fallback_action.set_data({"game_id": self.game_id})
+        return fallback_action
+
+    def _update_and_track_objects(self, current_grid: List[List[int]]) -> None:
+        """
+        Maintains the object tracker, adding new, pruning old, and applying
+        the single-turn buff for spontaneous color changes.
+        """
+        # First, reset all temporary buffs from the previous turn.
+        for obj_data in self.active_clickable_objects.values():
+            obj_data["temp_buff"] = 0.0
+
+        if not current_grid:
+            self.active_clickable_objects.clear()
+            return
+
+        current_objects_map = {
+            frozenset(obj["region"]): obj for obj in get_structured_objects(current_grid)
+            if obj["type"] != "Complex" and obj["size"][0] >= 2 and obj["size"][1] >= 2
+        }
+        current_keys = set(current_objects_map.keys())
+
+        stale_keys = [key for key in self.active_clickable_objects if key not in current_keys]
+        for key in stale_keys:
+            del self.active_clickable_objects[key]
+
+        for key, new_obj_data in current_objects_map.items():
+            if key not in self.active_clickable_objects:
+                # Add a newly discovered object
+                self.active_clickable_objects[key] = {
+                    "color_id": new_obj_data["id"],
+                    "weight": 1.0,
+                    "bounds": new_obj_data["bounds"],
+                    "temp_buff": 0.0,
+                }
+            else:
+                # This object already exists, check for spontaneous change
+                stored_obj = self.active_clickable_objects[key]
+                new_color = new_obj_data["id"]
+                old_color = stored_obj["color_id"]
+
+                # If color changed AND it wasn't the one we just clicked...
+                if new_color != old_color and key != self._last_clicked_object_key:
+                    logger.info(f"Spontaneous change detected! Buffing object at {stored_obj['bounds'][0]}.")
+                    stored_obj["temp_buff"] = self.SPONTANEOUS_CHANGE_BUFF
+
+                # Always update to the latest color for the next turn's comparison
+                stored_obj["color_id"] = new_color
+
+    def _pick_weighted_click_action(self) -> Optional[Tuple[GameAction, Dict[str, Any]]]:
+        """Picks a click target based on learned weights plus any temporary buffs."""
+        if not self.active_clickable_objects:
+            return None
+
+        candidate_keys = list(self.active_clickable_objects.keys())
+        # The total weight is the permanent learned weight + the temporary buff
+        weights = [
+            obj["weight"] + obj.get("temp_buff", 0.0)
+            for obj in self.active_clickable_objects.values()
+        ]
+
+        chosen_key = random.choices(population=candidate_keys, weights=weights, k=1)[0]
+        self._last_clicked_object_key = chosen_key
+
+        (x, y), _ = self.active_clickable_objects[chosen_key]["bounds"]
+        action_data = {"x": x, "y": y, "game_id": self.game_id}
+        return (GameAction.ACTION6, action_data)
+
+    # --------------- Helper Methods ---------------
+
+    def _update_action_chance(self, action_type: str, change: float) -> None:
+        if action_type == "arrow":
+            self.arrow_keys_chance = max(self.ACTION_TYPES_CHANGE_MIN, min(self.ACTION_TYPES_CHANGE_MAX, self.arrow_keys_chance + change))
+        elif action_type == "space":
+            self.spacebar_chance = max(self.ACTION_TYPES_CHANGE_MIN, min(self.ACTION_TYPES_CHANGE_MAX, self.spacebar_chance + change))
+        elif action_type == "click":
+            self.click_chance = max(self.ACTION_TYPES_CHANGE_MIN, min(self.ACTION_TYPES_CHANGE_MAX, self.click_chance + change))
+
+    def _get_grid(self, frame: FrameData) -> List[List[int]]:
+        if frame.is_empty() or not frame.frame: return []
+        grid = frame.frame[0] if isinstance(frame.frame[0], list) else frame.frame
+        return grid or []
+
+    def _grid_to_key(self, grid: List[List[int]]) -> str:
+        return str(grid)
+
+    def _get_action_key(self, action: GameAction) -> ActionKey:
+        if action.is_complex() and action.action_data:
+            return (action.name, str(action.action_data.x), str(action.action_data.y))
+        else:
+            return (action.name,)
