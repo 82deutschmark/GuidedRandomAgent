@@ -106,11 +106,17 @@ ObjectKey = FrozenSet[Tuple[int, int]]
 
 class GuidedRandom(Agent):
     """
-    A continuously learning agent that adjusts its action probabilities
-    and tracks the effectiveness of individual clickable objects, with a
-    special heuristic to boost objects that change spontaneously.
+    A continuously learning agent that adjusts its action probabilities,
+    tracks clickable objects, and includes feature budgeting to quit early
+    on difficult levels.
     """
     MAX_ACTIONS = 40000
+
+    # --- Feature Budgeting ---
+    # LEVEL_QUIT_STEPS = 200
+    # MAX_PREV_LEVEL_STEPS = 100
+    LEVEL_QUIT_STEPS = 7500
+    MAX_PREV_LEVEL_STEPS = 4000
 
     # --- Heuristic Tuning for Action Types ---
     ACTION_TYPES_CHANGE_MIN = 0.1
@@ -128,6 +134,11 @@ class GuidedRandom(Agent):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
 
+        # --- Feature Budgeting State ---
+        self.current_level_steps = 0
+        self.last_level_steps = 0
+        self.last_score = 0
+
         # --- Action Type Chances (Weights) ---
         self.arrow_keys_chance = 1.0
         self.spacebar_chance = 1.0
@@ -144,9 +155,41 @@ class GuidedRandom(Agent):
         self._last_clicked_object_key: Optional[ObjectKey] = None
 
     def is_done(self, frames: List[FrameData], latest_frame: FrameData) -> bool:
-        return latest_frame.state is GameState.WIN
+        if latest_frame.state is GameState.WIN:
+            if self.current_level_steps > 0:
+                logger.info(f"Final level completed in {self.current_level_steps} steps. Game won!")
+            return True
+
+        if self.current_level_steps > self.LEVEL_QUIT_STEPS:
+            logger.warning(
+                f"Quitting game: current level steps ({self.current_level_steps}) "
+                f"exceeded budget ({self.LEVEL_QUIT_STEPS})."
+            )
+            return True
+
+        if self.last_level_steps > self.MAX_PREV_LEVEL_STEPS:
+            logger.warning(
+                f"Quitting game: previous level steps ({self.last_level_steps}) "
+                f"exceeded budget ({self.MAX_PREV_LEVEL_STEPS})."
+            )
+            return True
+            
+        return False
 
     def choose_action(self, frames: List[FrameData], latest_frame: FrameData) -> GameAction:
+        # --- Level Tracking & Budgeting Logic ---
+        # A new level is detected by an increase in score from the previous frame.
+        if self.action_counter > 0 and latest_frame.score > self.last_score:
+            # The previous action completed a level.
+            logger.info(f"Level completed in {self.current_level_steps} steps.")
+            self.last_level_steps = self.current_level_steps
+            self.current_level_steps = 0  # Reset for the new level
+            self.last_score = latest_frame.score
+        
+        # Increment step counter for the current level. This counts the action we are about to choose.
+        self.current_level_steps += 1
+        
+        # --- Original choose_action logic ---
         time.sleep(0.1)
         if latest_frame.state in (GameState.NOT_PLAYED, GameState.GAME_OVER):
             return GameAction.RESET
