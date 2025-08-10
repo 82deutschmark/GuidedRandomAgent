@@ -115,7 +115,7 @@ class GuidedRandom(Agent):
     # --- Feature Budgeting ---
     # LEVEL_QUIT_STEPS = 200
     # MAX_PREV_LEVEL_STEPS = 100
-    LEVEL_QUIT_STEPS = 12000
+    LEVEL_QUIT_STEPS = 13000
     MAX_PREV_LEVEL_STEPS = 5000
 
     # --- Heuristic Tuning for Action Types ---
