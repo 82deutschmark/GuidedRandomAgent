@@ -113,8 +113,6 @@ class GuidedRandom(Agent):
     MAX_ACTIONS = 40000
 
     # --- Feature Budgeting ---
-    # LEVEL_QUIT_STEPS = 200
-    # MAX_PREV_LEVEL_STEPS = 100
     LEVEL_QUIT_STEPS = 13000
     MAX_PREV_LEVEL_STEPS = 5000
 
@@ -130,6 +128,17 @@ class GuidedRandom(Agent):
     CLICK_EFFECTIVE_BONUS = 0.5
     CLICK_INEFFECTIVE_PENALTY = -0.1
     SPONTANEOUS_CHANGE_BUFF = 20.0  # NEW: The single-turn boost value
+
+    # --- Movement Mode ---
+    CYCLE_MOMENTUM = 100
+    CYCLE_RANDOM = 50
+    # ACTION1=UP, ACTION2=DOWN, ACTION3=LEFT, ACTION4=RIGHT
+    MOMENTUM_PROBS = {
+        GameAction.ACTION1: { GameAction.ACTION1: 0.675, GameAction.ACTION2: 0.025, GameAction.ACTION3: 0.150, GameAction.ACTION4: 0.150 },
+        GameAction.ACTION2: { GameAction.ACTION1: 0.025, GameAction.ACTION2: 0.675, GameAction.ACTION3: 0.150, GameAction.ACTION4: 0.150 },
+        GameAction.ACTION3: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.675, GameAction.ACTION4: 0.025 },
+        GameAction.ACTION4: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.025, GameAction.ACTION4: 0.675 },
+    }
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -153,6 +162,11 @@ class GuidedRandom(Agent):
         # --- Clickable Object Tracking ---
         self.active_clickable_objects: Dict[ObjectKey, Dict[str, Any]] = {}
         self._last_clicked_object_key: Optional[ObjectKey] = None
+
+        # --- Movement Mode State ---
+        self.movement_mode = "momentum"  # Start with momentum
+        self.steps_in_current_mode = 0
+        self.last_arrow_action: Optional[GameAction] = None
 
     def is_done(self, frames: List[FrameData], latest_frame: FrameData) -> bool:
         if latest_frame.state is GameState.WIN:
@@ -219,6 +233,17 @@ class GuidedRandom(Agent):
             self.ineffective_actions_by_grid[self._last_grid_key].append(self._last_action_key)
 
     def _choose_and_prepare_action(self, latest_frame: FrameData) -> GameAction:
+        # --- Movement Mode Switching Logic ---
+        self.steps_in_current_mode += 1
+        if self.movement_mode == "momentum" and self.steps_in_current_mode > self.CYCLE_MOMENTUM:
+            self.movement_mode = "random"
+            self.steps_in_current_mode = 0
+            logger.info(f"Switching to RANDOM movement mode for {self.CYCLE_RANDOM} steps.")
+        elif self.movement_mode == "random" and self.steps_in_current_mode > self.CYCLE_RANDOM:
+            self.movement_mode = "momentum"
+            self.steps_in_current_mode = 0
+            logger.info(f"Switching to MOMENTUM movement mode for {self.CYCLE_MOMENTUM} steps.")
+
         current_grid = self._get_grid(latest_frame)
         current_grid_key = self._grid_to_key(current_grid)
         
@@ -228,7 +253,7 @@ class GuidedRandom(Agent):
         # Reset last clicked object before choosing a new one
         self._last_clicked_object_key = None
 
-        for _ in range(20):
+        for _ in range(100):
             action_type = random.choices(
                 population=["arrow", "space", "click"],
                 weights=[self.arrow_keys_chance, self.spacebar_chance, self.click_chance],
@@ -239,7 +264,7 @@ class GuidedRandom(Agent):
             action_data: Dict[str, Any] = {"game_id": self.game_id}
 
             if action_type == "arrow":
-                action = random.choice([GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4])
+                action = self._choose_arrow_action()
             elif action_type == "space":
                 action = GameAction.ACTION5
             elif action_type == "click":
@@ -259,13 +284,29 @@ class GuidedRandom(Agent):
             self._last_action_key = action_key
             self._last_action_type = action_type
             self._last_grid_key = current_grid_key
-            # action.reasoning = f"Type: {action_type}, Chance: {getattr(self, f'{action_type}_keys_chance', self.click_chance):.2f}"
             return action
         
         logger.warning("Could not find an effective action after 20 tries. Picking a random one.")
         fallback_action = random.choice([a for a in GameAction if a is not GameAction.RESET])
         fallback_action.set_data({"game_id": self.game_id})
         return fallback_action
+
+    def _choose_arrow_action(self) -> GameAction:
+        """Chooses a movement action based on the current movement mode."""
+        # ACTION1=UP, ACTION2=DOWN, ACTION3=LEFT, ACTION4=RIGHT
+        arrow_actions = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
+
+        if self.movement_mode == "random" or self.last_arrow_action is None:
+            # Use random mode if specified, or if it's the first-ever arrow action
+            chosen_action = random.choice(arrow_actions)
+        else:  # Momentum mode
+            probs = self.MOMENTUM_PROBS[self.last_arrow_action]
+            actions = list(probs.keys())
+            weights = list(probs.values())
+            chosen_action = random.choices(population=actions, weights=weights, k=1)[0]
+
+        self.last_arrow_action = chosen_action
+        return chosen_action
 
     def _update_and_track_objects(self, current_grid: List[List[int]]) -> None:
         """
