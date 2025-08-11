@@ -141,10 +141,10 @@ class GuidedRandom(Agent):
         GameAction.ACTION4: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.025, GameAction.ACTION4: 0.675 },
     }
     AGGRO_MOMENTUM_PROBS = {
-        GameAction.ACTION1: { GameAction.ACTION1: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10 }, # UP -> UP, LEFT, RIGHT
-        GameAction.ACTION2: { GameAction.ACTION2: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10 }, # DOWN -> DOWN, LEFT, RIGHT
-        GameAction.ACTION3: { GameAction.ACTION3: 0.80, GameAction.ACTION1: 0.10, GameAction.ACTION2: 0.10 }, # LEFT -> LEFT, UP, DOWN
-        GameAction.ACTION4: { GameAction.ACTION4: 0.80, GameAction.ACTION1: 0.10, GameAction.ACTION2: 0.10 }, # RIGHT -> RIGHT, UP, DOWN
+        GameAction.ACTION1: { GameAction.ACTION1: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10, GameAction.ACTION2: 0.01 }, # UP -> UP, LEFT, RIGHT
+        GameAction.ACTION2: { GameAction.ACTION2: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10, GameAction.ACTION1: 0.01 }, # DOWN -> DOWN, LEFT, RIGHT
+        GameAction.ACTION3: { GameAction.ACTION3: 0.80, GameAction.ACTION1: 0.10, GameAction.ACTION2: 0.10, GameAction.ACTION4: 0.01 }, # LEFT -> LEFT, UP, DOWN
+        GameAction.ACTION4: { GameAction.ACTION4: 0.80, GameAction.ACTION1: 0.10, GameAction.ACTION2: 0.10, GameAction.ACTION3: 0.01 }, # RIGHT -> RIGHT, UP, DOWN
     }
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
