@@ -135,10 +135,10 @@ class GuidedRandom(Agent):
     CYCLE_RANDOM = 100
     # ACTION1=UP, ACTION2=DOWN, ACTION3=LEFT, ACTION4=RIGHT
     MOMENTUM_PROBS = {
-        GameAction.ACTION1: { GameAction.ACTION1: 0.675, GameAction.ACTION2: 0.025, GameAction.ACTION3: 0.150, GameAction.ACTION4: 0.150 },
-        GameAction.ACTION2: { GameAction.ACTION1: 0.025, GameAction.ACTION2: 0.675, GameAction.ACTION3: 0.150, GameAction.ACTION4: 0.150 },
-        GameAction.ACTION3: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.675, GameAction.ACTION4: 0.025 },
-        GameAction.ACTION4: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.025, GameAction.ACTION4: 0.675 },
+        GameAction.ACTION1: { GameAction.ACTION1: 0.5, GameAction.ACTION2: 0.025, GameAction.ACTION3: 0.25, GameAction.ACTION4: 0.25 },
+        GameAction.ACTION2: { GameAction.ACTION1: 0.025, GameAction.ACTION2: 0.5, GameAction.ACTION3: 0.25, GameAction.ACTION4: 0.25 },
+        GameAction.ACTION3: { GameAction.ACTION1: 0.25, GameAction.ACTION2: 0.25, GameAction.ACTION3: 0.5, GameAction.ACTION4: 0.025 },
+        GameAction.ACTION4: { GameAction.ACTION1: 0.250, GameAction.ACTION2: 0.250, GameAction.ACTION3: 0.025, GameAction.ACTION4: 0.5 },
     }
     AGGRO_MOMENTUM_PROBS = {
         GameAction.ACTION1: { GameAction.ACTION1: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10, GameAction.ACTION2: 0.01 }, # UP -> UP, LEFT, RIGHT
