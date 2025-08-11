@@ -1,5 +1,5 @@
 # guided_random_agent.py
-# A continuously-learning agent with advanced object tracking. (Corrected Version 4)
+# A continuously-learning agent with advanced object tracking. (Corrected Version 5)
 
 import collections
 import logging
@@ -127,17 +127,24 @@ class GuidedRandom(Agent):
     CLICK_WEIGHT_MAX = 5.0
     CLICK_EFFECTIVE_BONUS = 0.5
     CLICK_INEFFECTIVE_PENALTY = -0.1
-    SPONTANEOUS_CHANGE_BUFF = 20.0  # NEW: The single-turn boost value
+    SPONTANEOUS_CHANGE_BUFF = 20.0
 
     # --- Movement Mode ---
+    CYCLE_AGGRO_MOMENTUM = 100
     CYCLE_MOMENTUM = 100
-    CYCLE_RANDOM = 50
+    CYCLE_RANDOM = 100
     # ACTION1=UP, ACTION2=DOWN, ACTION3=LEFT, ACTION4=RIGHT
     MOMENTUM_PROBS = {
         GameAction.ACTION1: { GameAction.ACTION1: 0.675, GameAction.ACTION2: 0.025, GameAction.ACTION3: 0.150, GameAction.ACTION4: 0.150 },
         GameAction.ACTION2: { GameAction.ACTION1: 0.025, GameAction.ACTION2: 0.675, GameAction.ACTION3: 0.150, GameAction.ACTION4: 0.150 },
         GameAction.ACTION3: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.675, GameAction.ACTION4: 0.025 },
         GameAction.ACTION4: { GameAction.ACTION1: 0.150, GameAction.ACTION2: 0.150, GameAction.ACTION3: 0.025, GameAction.ACTION4: 0.675 },
+    }
+    AGGRO_MOMENTUM_PROBS = {
+        GameAction.ACTION1: { GameAction.ACTION1: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10 }, # UP -> UP, LEFT, RIGHT
+        GameAction.ACTION2: { GameAction.ACTION2: 0.80, GameAction.ACTION3: 0.10, GameAction.ACTION4: 0.10 }, # DOWN -> DOWN, LEFT, RIGHT
+        GameAction.ACTION3: { GameAction.ACTION3: 0.80, GameAction.ACTION1: 0.10, GameAction.ACTION2: 0.10 }, # LEFT -> LEFT, UP, DOWN
+        GameAction.ACTION4: { GameAction.ACTION4: 0.80, GameAction.ACTION1: 0.10, GameAction.ACTION2: 0.10 }, # RIGHT -> RIGHT, UP, DOWN
     }
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -164,7 +171,7 @@ class GuidedRandom(Agent):
         self._last_clicked_object_key: Optional[ObjectKey] = None
 
         # --- Movement Mode State ---
-        self.movement_mode = "momentum"  # Start with momentum
+        self.movement_mode = "aggro_momentum"
         self.steps_in_current_mode = 0
         self.last_arrow_action: Optional[GameAction] = None
 
@@ -191,19 +198,14 @@ class GuidedRandom(Agent):
         return False
 
     def choose_action(self, frames: List[FrameData], latest_frame: FrameData) -> GameAction:
-        # --- Level Tracking & Budgeting Logic ---
-        # A new level is detected by an increase in score from the previous frame.
         if self.action_counter > 0 and latest_frame.score > self.last_score:
-            # The previous action completed a level.
             logger.info(f"Level completed in {self.current_level_steps} steps.")
             self.last_level_steps = self.current_level_steps
-            self.current_level_steps = 0  # Reset for the new level
+            self.current_level_steps = 0
             self.last_score = latest_frame.score
         
-        # Increment step counter for the current level. This counts the action we are about to choose.
         self.current_level_steps += 1
         
-        # --- Original choose_action logic ---
         time.sleep(0.1)
         if latest_frame.state in (GameState.NOT_PLAYED, GameState.GAME_OVER):
             return GameAction.RESET
@@ -217,7 +219,6 @@ class GuidedRandom(Agent):
         return self._choose_and_prepare_action(latest_frame)
 
     def _learn_from_last_action(self, grid_changed: bool) -> None:
-        """Updates heuristics for both action types and specific clicked objects."""
         if not self._last_action_type: return
 
         change = self.EFFECTIVE_ACTION_BONUS if grid_changed else self.INEFFECTIVE_ACTION_PENALTY
@@ -233,27 +234,28 @@ class GuidedRandom(Agent):
             self.ineffective_actions_by_grid[self._last_grid_key].append(self._last_action_key)
 
     def _choose_and_prepare_action(self, latest_frame: FrameData) -> GameAction:
-        # --- Movement Mode Switching Logic ---
         self.steps_in_current_mode += 1
-        if self.movement_mode == "momentum" and self.steps_in_current_mode > self.CYCLE_MOMENTUM:
+        if self.movement_mode == "aggro_momentum" and self.steps_in_current_mode > self.CYCLE_AGGRO_MOMENTUM:
+            self.movement_mode = "momentum"
+            self.steps_in_current_mode = 0
+            logger.info(f"Switching to MOMENTUM movement mode for {self.CYCLE_MOMENTUM} steps.")
+        elif self.movement_mode == "momentum" and self.steps_in_current_mode > self.CYCLE_MOMENTUM:
             self.movement_mode = "random"
             self.steps_in_current_mode = 0
             logger.info(f"Switching to RANDOM movement mode for {self.CYCLE_RANDOM} steps.")
         elif self.movement_mode == "random" and self.steps_in_current_mode > self.CYCLE_RANDOM:
-            self.movement_mode = "momentum"
+            self.movement_mode = "aggro_momentum"
             self.steps_in_current_mode = 0
-            logger.info(f"Switching to MOMENTUM movement mode for {self.CYCLE_MOMENTUM} steps.")
+            logger.info(f"Switching to AGGRO_MOMENTUM movement mode for {self.CYCLE_AGGRO_MOMENTUM} steps.")
 
         current_grid = self._get_grid(latest_frame)
         current_grid_key = self._grid_to_key(current_grid)
+        ineffective_keys = frozenset(self.ineffective_actions_by_grid[current_grid_key])
         
-        # Update object tracking *before* choosing an action to apply buffs.
         self._update_and_track_objects(current_grid)
-        
-        # Reset last clicked object before choosing a new one
         self._last_clicked_object_key = None
 
-        for _ in range(100):
+        for _ in range(20):
             action_type = random.choices(
                 population=["arrow", "space", "click"],
                 weights=[self.arrow_keys_chance, self.spacebar_chance, self.click_chance],
@@ -264,24 +266,21 @@ class GuidedRandom(Agent):
             action_data: Dict[str, Any] = {"game_id": self.game_id}
 
             if action_type == "arrow":
-                action = self._choose_arrow_action()
+                action = self._choose_arrow_action(ineffective_keys)
             elif action_type == "space":
-                action = GameAction.ACTION5
+                space_key = (GameAction.ACTION5.name,)
+                if space_key not in ineffective_keys:
+                    action = GameAction.ACTION5
             elif action_type == "click":
-                click_result = self._pick_weighted_click_action()
+                click_result = self._pick_weighted_click_action(ineffective_keys)
                 if click_result:
                     action, action_data = click_result
             
-            if action is None: continue
-
-            action.set_data(action_data)
-            action_key = self._get_action_key(action)
-
-            if action_key in self.ineffective_actions_by_grid[current_grid_key]:
-                logger.info(f"Avoiding known ineffective action: {action_key}")
+            if action is None:
                 continue
 
-            self._last_action_key = action_key
+            action.set_data(action_data)
+            self._last_action_key = self._get_action_key(action)
             self._last_action_type = action_type
             self._last_grid_key = current_grid_key
             return action
@@ -291,29 +290,39 @@ class GuidedRandom(Agent):
         fallback_action.set_data({"game_id": self.game_id})
         return fallback_action
 
-    def _choose_arrow_action(self) -> GameAction:
-        """Chooses a movement action based on the current movement mode."""
-        # ACTION1=UP, ACTION2=DOWN, ACTION3=LEFT, ACTION4=RIGHT
-        arrow_actions = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
+    def _choose_arrow_action(self, ineffective_keys: FrozenSet[ActionKey]) -> Optional[GameAction]:
+        """
+        Chooses a movement action based on the current movement mode,
+        filtering out known ineffective actions.
+        """
+        candidates: List[GameAction] = []
+        weights: List[float] = []
 
         if self.movement_mode == "random" or self.last_arrow_action is None:
-            # Use random mode if specified, or if it's the first-ever arrow action
-            chosen_action = random.choice(arrow_actions)
-        else:  # Momentum mode
+            candidates = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
+            weights = [0.25] * 4
+        elif self.movement_mode == "momentum":
             probs = self.MOMENTUM_PROBS[self.last_arrow_action]
-            actions = list(probs.keys())
-            weights = list(probs.values())
-            chosen_action = random.choices(population=actions, weights=weights, k=1)[0]
+            candidates, weights = list(probs.keys()), list(probs.values())
+        elif self.movement_mode == "aggro_momentum":
+            probs = self.AGGRO_MOMENTUM_PROBS[self.last_arrow_action]
+            candidates, weights = list(probs.keys()), list(probs.values())
 
+        valid_candidates: List[GameAction] = []
+        valid_weights: List[float] = []
+        for action, weight in zip(candidates, weights):
+            if self._get_action_key(action) not in ineffective_keys:
+                valid_candidates.append(action)
+                valid_weights.append(weight)
+
+        if not valid_candidates:
+            return None
+
+        chosen_action = random.choices(population=valid_candidates, weights=valid_weights, k=1)[0]
         self.last_arrow_action = chosen_action
         return chosen_action
 
     def _update_and_track_objects(self, current_grid: List[List[int]]) -> None:
-        """
-        Maintains the object tracker, adding new, pruning old, and applying
-        the single-turn buff for spontaneous color changes.
-        """
-        # First, reset all temporary buffs from the previous turn.
         for obj_data in self.active_clickable_objects.values():
             obj_data["temp_buff"] = 0.0
 
@@ -333,40 +342,41 @@ class GuidedRandom(Agent):
 
         for key, new_obj_data in current_objects_map.items():
             if key not in self.active_clickable_objects:
-                # Add a newly discovered object
                 self.active_clickable_objects[key] = {
-                    "color_id": new_obj_data["id"],
-                    "weight": 1.0,
-                    "bounds": new_obj_data["bounds"],
-                    "temp_buff": 0.0,
+                    "color_id": new_obj_data["id"], "weight": 1.0,
+                    "bounds": new_obj_data["bounds"], "temp_buff": 0.0,
                 }
             else:
-                # This object already exists, check for spontaneous change
                 stored_obj = self.active_clickable_objects[key]
-                new_color = new_obj_data["id"]
-                old_color = stored_obj["color_id"]
-
-                # If color changed AND it wasn't the one we just clicked...
+                new_color, old_color = new_obj_data["id"], stored_obj["color_id"]
                 if new_color != old_color and key != self._last_clicked_object_key:
                     logger.info(f"Spontaneous change detected! Buffing object at {stored_obj['bounds'][0]}.")
                     stored_obj["temp_buff"] = self.SPONTANEOUS_CHANGE_BUFF
-
-                # Always update to the latest color for the next turn's comparison
                 stored_obj["color_id"] = new_color
 
-    def _pick_weighted_click_action(self) -> Optional[Tuple[GameAction, Dict[str, Any]]]:
-        """Picks a click target based on learned weights plus any temporary buffs."""
+    def _pick_weighted_click_action(self, ineffective_keys: FrozenSet[ActionKey]) -> Optional[Tuple[GameAction, Dict[str, Any]]]:
+        """
+        Picks a click target based on learned weights, filtering out
+        known ineffective clicks.
+        """
         if not self.active_clickable_objects:
             return None
 
         candidate_keys = list(self.active_clickable_objects.keys())
-        # The total weight is the permanent learned weight + the temporary buff
-        weights = [
-            obj["weight"] + obj.get("temp_buff", 0.0)
-            for obj in self.active_clickable_objects.values()
-        ]
+        weights = [obj["weight"] + obj.get("temp_buff", 0.0) for obj in self.active_clickable_objects.values()]
 
-        chosen_key = random.choices(population=candidate_keys, weights=weights, k=1)[0]
+        valid_candidates, valid_weights = [], []
+        for obj_key, weight in zip(candidate_keys, weights):
+            (x, y), _ = self.active_clickable_objects[obj_key]["bounds"]
+            click_action_key = (GameAction.ACTION6.name, str(x), str(y))
+            if click_action_key not in ineffective_keys:
+                valid_candidates.append(obj_key)
+                valid_weights.append(weight)
+        
+        if not valid_candidates:
+            return None
+
+        chosen_key = random.choices(population=valid_candidates, weights=valid_weights, k=1)[0]
         self._last_clicked_object_key = chosen_key
 
         (x, y), _ = self.active_clickable_objects[chosen_key]["bounds"]
